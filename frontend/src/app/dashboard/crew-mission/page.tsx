@@ -271,7 +271,7 @@ export default function CrewMissionPage() {
             <Icon name="info-circle" />
           </span>
           <p className="text-xs font-medium text-ink-secondary">
-            You only see the status your crewmates choose to share. Their health details stay private.
+            Readiness and wearable context use synthetic demo records. Historical research results are shown separately on Overview and Sleep &amp; Schedule.
           </p>
         </div>
         <button
@@ -755,7 +755,7 @@ export default function CrewMissionPage() {
                   </div>
                   <p className="mt-2.5 text-xs leading-relaxed text-white/85">
                     {modal.request?.suggestion
-                      ? `Demo rules project ${shortInitial(modal.requesterName)} at ${Math.round(modal.request.suggestion.predicted_score)} (${modal.request.suggestion.predicted_gate}) after rest. Decision support only; you decide.`
+                      ? `Illustrative policy scenario: ${shortInitial(modal.requesterName)} has a demo score of ${Math.round(modal.request.suggestion.predicted_score)} (${modal.request.suggestion.predicted_gate}) for this planned window. Recovery or performance effects are not predicted.`
                       : "No rule-based projection available for this request. You decide."}
                   </p>
                 </div>

@@ -157,7 +157,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
           <div className="relative min-w-0 flex-1">
             <div className="mb-4 flex flex-wrap items-center justify-end gap-3 md:absolute md:right-0 md:top-0 md:mb-0">
               <span className="rounded-full bg-soft px-3 py-1.5 text-xs font-medium leading-[1.4] text-brand">
-                Synthetic data
+                Demo mission context
               </span>
               <label className={`${PILL} relative gap-2 py-3 pl-4 pr-4`}>
                 <Icon name="routing" className="text-brand" />

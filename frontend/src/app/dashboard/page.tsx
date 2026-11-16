@@ -9,6 +9,8 @@ import { api, ApiError } from "@/lib/api";
 import { useDashboard } from "@/lib/dashboard-context";
 import type { ReadinessGate } from "@/types/astronaut";
 import type { OverviewResponse } from "@/types/crew";
+import PredictionMetadata from "@/components/PredictionMetadata";
+import { hasFatigueResult, matchesOverviewContext, taskStatusLabel } from "@/lib/prediction-display";
 
 const CARD = "glass-card rounded-[24px] p-6";
 
@@ -41,13 +43,13 @@ function splitActionText(text: string): { title: string; subtitle: string } {
   if (dotIdx > 0 && dotIdx < 40) {
     return {
       title: text.slice(0, dotIdx).trim(),
-      subtitle: text.slice(dotIdx + 1).trim() || "Recommended daily countermeasure",
+      subtitle: text.slice(dotIdx + 1).trim() || "Demo plan suggestion",
     };
   }
 
   return {
     title: text,
-    subtitle: "Recommended daily recovery action",
+    subtitle: "Demo plan suggestion",
   };
 }
 
@@ -59,7 +61,7 @@ export default function OverviewPage() {
   const [doneActions, setDoneActions] = useState<Record<number, boolean>>({});
   const [showCheckinModal, setShowCheckinModal] = useState(false);
   const [wakeUpText, setWakeUpText] = useState(
-    "You woke up an hour ago, so the test now gives a fair result.",
+    "Demo reminder based on the planned 06:30 wake time.",
   );
 
   const ctxKey = `${scenario}:${day}`;
@@ -94,23 +96,23 @@ export default function OverviewPage() {
 
           if (diffMinutes >= 30 && diffMinutes <= 90) {
             setWakeUpText(
-              "You woke up an hour ago, so the test now gives a fair result.",
+              "It is about an hour since the planned 06:30 demo wake time.",
             );
           } else if (diffMinutes > 90) {
             const hoursAgo = Math.round(diffMinutes / 60);
             setWakeUpText(
-              `You woke up about ${hoursAgo} hours ago, so the test now gives a fair result.`,
+              `It is about ${hoursAgo} hours since the planned 06:30 demo wake time.`,
             );
           } else if (diffMinutes > 0) {
-            setWakeUpText(`You woke up ${diffMinutes} minutes ago.`);
+            setWakeUpText(`It is ${diffMinutes} minutes since the planned 06:30 demo wake time.`);
           } else {
             setWakeUpText(
-              "You woke up recently, so the test now gives a fair result.",
+              "Demo reminder: check the planned wake time before completing this unvalidated reaction demo.",
             );
           }
         } catch {
           setWakeUpText(
-            "You woke up an hour ago, so the test now gives a fair result.",
+            "Demo reminder based on the planned 06:30 wake time.",
           );
         }
 
@@ -139,31 +141,24 @@ export default function OverviewPage() {
     );
   }
 
-  if (!data) {
-    return <p className="text-sm text-ink-secondary">Loading overview...</p>;
+  if (!data || !matchesOverviewContext(data, scenario, day, user.id)) {
+    return <p className="text-sm text-ink-secondary">Loading the selected overview context...</p>;
   }
 
-  const stale = data.scenario !== scenario || data.day !== day;
   const score = Math.round(data.readiness_score);
-  const recHours = data.baseline.sleep_hours || 7;
+  const recHours = data.prediction.demo_sleep_shortfall.target_minutes / 60;
   const fatigue = data.prediction.fatigue ?? null;
-  const fatigueOk = fatigue?.status === "ok" && fatigue.fatigue_risk_score != null;
+  const fatigueOk = hasFatigueResult(fatigue);
   const fatigueNote = !fatigue
     ? "Not provided by the backend yet"
-    : fatigue.status === "insufficient_data"
-      ? "Insufficient data"
-      : fatigue.status === "unavailable"
-        ? "Unavailable"
-        : fatigue.source === "demo_rule"
-          ? "Demo rule, not ML"
-          : fatigue.model_version ?? "Model 1";
+    : taskStatusLabel(fatigue);
   const lastNight = data.sleep_7d.length ? data.sleep_7d[data.sleep_7d.length - 1].hours : null;
   const avgSleep = data.sleep_7d.length
     ? data.sleep_7d.reduce((sum, d) => sum + d.hours, 0) / data.sleep_7d.length
     : null;
   const indicators: { label: string; sub: string; icon: IconName; value: string }[] = [
     { label: "Sleep last night", sub: "Synthetic wearable record", icon: "moon", value: lastNight != null ? `${lastNight.toFixed(1)} h` : "Unavailable" },
-    { label: "Average sleep, 7 days", sub: `Demo target ${recHours} h`, icon: "clock", value: avgSleep != null ? `${avgSleep.toFixed(1)} h` : "Unavailable" },
+    { label: "Average sleep, 7 days", sub: `Synthetic history · per-night demo target ${recHours} h`, icon: "clock", value: avgSleep != null ? `${avgSleep.toFixed(1)} h` : "Unavailable" },
     { label: "Resting heart rate", sub: "Personal baseline", icon: "info-circle", value: data.baseline.resting_hr_bpm != null ? `${Math.round(data.baseline.resting_hr_bpm)} bpm` : "Unavailable" },
     { label: "Heart rate variability", sub: "Personal baseline, context only", icon: "sun", value: data.baseline.hrv_rmssd_ms != null ? `${Math.round(data.baseline.hrv_rmssd_ms)} ms` : "Unavailable" },
   ];
@@ -177,11 +172,7 @@ export default function OverviewPage() {
   const completedCount = actions.filter((_, idx) => doneActions[idx]).length;
 
   return (
-    <div
-      className={`space-y-5 transition-opacity ${
-        stale ? "opacity-60" : ""
-      }`}
-    >
+    <div className="space-y-5">
       <header className="flex flex-col gap-0.5">
         <p className="text-[13px] font-medium text-ink-secondary">
           Good morning, {user.name}
@@ -343,19 +334,20 @@ export default function OverviewPage() {
         <section className={CARD} aria-label="Relevant health indicators">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-ink">
-              Relevant health indicators
+              Research result &amp; demo context
             </h2>
             <span className="rounded-full bg-soft px-3 py-1 text-xs font-medium text-ink-muted">
-              Synthetic data
+              Sources shown per item
             </span>
           </div>
 
-          <div className="mt-5 flex items-center justify-between gap-3 rounded-2xl bg-soft px-4 py-3">
+          <div className="mt-5 rounded-2xl bg-soft px-4 py-3">
+            <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="text-[13px] font-semibold text-ink">Next-day fatigue risk</p>
+              <p className="text-[13px] font-semibold text-ink">Research fatigue risk</p>
               <p className="text-[11px] text-ink-muted">
                 {fatigueOk
-                  ? `${fatigueNote} · score, not a probability`
+                  ? fatigue!.probability_verified ? "Native risk score" : "Native risk score, not a verified probability"
                   : fatigueNote}
               </p>
             </div>
@@ -365,10 +357,17 @@ export default function OverviewPage() {
               </p>
               {fatigueOk && fatigue!.predicted_elevated_fatigue != null && (
                 <p className={`text-[11px] font-semibold ${fatigue!.predicted_elevated_fatigue ? "text-hold" : "text-ink-secondary"}`}>
-                  {fatigue!.predicted_elevated_fatigue ? "Elevated fatigue risk" : "Below model threshold"}
+                  {fatigue!.predicted_elevated_fatigue ? "Elevated self-reported fatigue" : "Below model threshold"}
                 </p>
               )}
+              {fatigueOk && <p className="text-[11px] text-ink-muted">Native threshold: {fatigue!.decision_threshold ?? "Unavailable"}</p>}
+              {fatigueOk && fatigue!.decision_threshold != null && (
+                <p className="text-[11px] text-ink-muted">Native threshold {String(fatigue!.decision_threshold)}</p>
+              )}
             </div>
+            </div>
+            {fatigue && <PredictionMetadata task={fatigue} />}
+            <p className="mt-2 text-[11px] text-ink-muted">Self-reported fatigue target; not a cognitive-performance measure.</p>
           </div>
 
           <ul className="mt-4 space-y-4">

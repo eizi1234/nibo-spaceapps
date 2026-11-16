@@ -2,9 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import Icon from "@/components/Icon";
+import PredictionMetadata from "@/components/PredictionMetadata";
 import type { IconName } from "@/components/Icon";
 import { api, ApiError } from "@/lib/api";
 import { useDashboard } from "@/lib/dashboard-context";
+import { matchesOverviewContext, sleepDisplay, taskStatusLabel } from "@/lib/prediction-display";
 import type { BodyClockPoint, OverviewResponse, SleepDay } from "@/types/crew";
 
 const CARD = "glass-card rounded-xl p-6";
@@ -57,7 +59,7 @@ export default function SleepSchedulePage() {
   const [applyError, setApplyError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [change, setChange] = useState<string | null>(null);
-  const lastSeen = useRef<{ bed: string | null; sleep: number } | null>(null);
+  const lastSeen = useRef<{ bed: string | null; sleep: number | null } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -74,17 +76,17 @@ export default function SleepSchedulePage() {
         if (cancelled) return;
 
         const tonight = sh.find((d) => d.forecast);
-        const mlSleep = ov.prediction.sleep;
-        const sleepNow = mlSleep?.status === "ok" && mlSleep.predicted_sleep_tst_minutes != null
-          ? mlSleep.predicted_sleep_tst_minutes / 60
-          : ov.prediction.circadian.predicted_sleep_hours;
+        const sleepNow = sleepDisplay(ov.prediction).illustrativeHours;
         const now = { bed: tonight?.planned_bed ?? null, sleep: sleepNow };
         const prev = lastSeen.current;
-        if (prev && (prev.bed !== now.bed || Math.abs(prev.sleep - now.sleep) >= 0.05)) {
+        if (prev && (prev.bed !== now.bed ||
+          (prev.sleep !== null && now.sleep !== null && Math.abs(prev.sleep - now.sleep) >= 0.05))) {
+          const previous = prev.sleep !== null ? `${prev.sleep.toFixed(1)} h` : "unavailable";
+          const current = now.sleep !== null ? `${now.sleep.toFixed(1)} h` : "unavailable";
           setChange(
             prev.bed !== now.bed && now.bed
-              ? `Your commander changed tonight's plan: bedtime ${prev.bed ?? "-"} → ${now.bed}, estimated sleep ${prev.sleep.toFixed(1)} h → ${now.sleep.toFixed(1)} h.`
-              : `Updated: estimated sleep ${prev.sleep.toFixed(1)} h → ${now.sleep.toFixed(1)} h.`,
+              ? `Demo plan updated: planned bedtime ${prev.bed ?? "-"} → ${now.bed}; separate illustrative duration ${previous} → ${current}.`
+              : `Updated demo scenario: illustrative duration ${previous} → ${current}.`,
           );
         }
         lastSeen.current = now;
@@ -133,33 +135,24 @@ export default function SleepSchedulePage() {
     }
   }
 
-  if (!overview) {
+  if (!overview || !matchesOverviewContext(overview, scenario, day, user.id)) {
     return error ? (
       <p role="alert" className="rounded-2xl bg-hold-bg p-4 text-sm text-hold">
         {error}
       </p>
     ) : (
-      <p className="text-sm text-ink-secondary">Loading sleep data...</p>
+      <p className="text-sm text-ink-secondary">Loading the selected sleep context...</p>
     );
   }
 
   const circ = overview.prediction.circadian;
-  const shiftHours = Math.abs(circ.phase_shift_hours);
-  const shiftDirection = circ.phase_shift_hours > 0 ? "late" : circ.phase_shift_hours < 0 ? "early" : "on time";
+  const shiftHours = Math.abs(circ.schedule_deviation_hours);
+  const shiftDirection = circ.schedule_deviation_hours > 0 ? "late" : circ.schedule_deviation_hours < 0 ? "early" : "on time";
   const isDelayed = shiftHours >= 1;
-  const target = overview.baseline.sleep_hours || 7;
-  const mlSleep = overview.prediction.sleep ?? null;
-  const sleepIsMl = mlSleep?.status === "ok" && mlSleep.predicted_sleep_tst_minutes != null && mlSleep.source !== "demo_rule";
-  const sleepHours = sleepIsMl ? mlSleep!.predicted_sleep_tst_minutes! / 60 : circ.predicted_sleep_hours;
-  const sleepLabel = sleepIsMl ? "Predicted sleep tonight (Model 2)" : "Estimated sleep tonight";
-  const sleepNote = sleepIsMl
-    ? "Total sleep time only, no bedtime forecast"
-    : mlSleep?.status === "insufficient_data"
-      ? "Sleep forecast: insufficient data. Illustrative estimate (not ML)"
-      : "Illustrative estimate (not ML)";
-  const shortfall = sleepIsMl && mlSleep!.sleep_shortfall_minutes != null
-    ? Math.max(0, mlSleep!.sleep_shortfall_minutes / 60)
-    : Math.max(0, target - sleepHours);
+  const mlSleep = overview.prediction.sleep;
+  const display = sleepDisplay(overview.prediction);
+  const shortfall = display.modelShortfallHours;
+  const targetLabel = display.targetHours !== null ? `${display.targetHours} h` : "unavailable";
   const history = sleepDays.filter((d) => !d.forecast);
   const rows = tonight ? [...history, tonight] : history;
 
@@ -197,41 +190,53 @@ export default function SleepSchedulePage() {
             </span>
           </div>
           <div>
-            <p className="text-xs font-medium text-white/80">Sleep timing</p>
+            <p className="text-xs font-medium text-white/80">Demo schedule deviation</p>
             <p className="mt-1 flex items-baseline gap-1.5">
               <span className="text-[44px] font-extrabold leading-none tracking-[-1.32px]">{shiftHours.toFixed(1)} h</span>
               <span className="text-sm font-medium text-white/85">{shiftDirection}</span>
             </p>
+            <p className="mt-2 text-xs text-white/80">From {circ.schedule_reference}; not biological phase.</p>
           </div>
         </section>
 
-        <section className={`${CARD} flex flex-col justify-between gap-6`} aria-label="Predicted sleep tonight">
+        <section className={`${CARD} flex flex-col justify-between gap-6`} aria-label="Frozen sleep prediction">
           <span className="flex size-11 items-center justify-center rounded-full bg-soft text-brand">
             <Icon name="moon-sm" size={20} />
           </span>
           <div>
-            <p className="text-xs font-medium text-ink-muted">{sleepLabel}</p>
+            <p className="text-xs font-medium text-ink-muted">Frozen predicted total sleep time</p>
             <p className="mt-1 flex items-baseline gap-1">
-              <span className="text-[44px] font-extrabold leading-none tracking-[-1.32px] text-ink">{sleepHours.toFixed(1)}</span>
-              <span className="text-sm font-medium text-ink-muted">h</span>
+              <span className={`${display.modelHours === null ? "text-2xl" : "text-[44px]"} font-extrabold leading-none tracking-[-1.32px] text-ink`}>
+                {display.modelHours !== null ? display.modelHours.toFixed(1) : "Unavailable"}
+              </span>
+              {display.modelHours !== null && <span className="text-sm font-medium text-ink-muted">h</span>}
             </p>
-            <p className="mt-1 text-xs font-medium text-ink-muted">{sleepNote}</p>
+            <p className="mt-1 text-xs font-medium text-ink-muted">{taskStatusLabel(mlSleep)}</p>
+            <PredictionMetadata task={mlSleep} />
+            <p className="mt-2 text-[11px] text-ink-muted">Total sleep time only; midpoint and individual uncertainty unavailable.</p>
+            <p className="mt-2 text-[11px] text-ink-muted">TST only; bedtime, wake time, midpoint and individual uncertainty are unavailable.</p>
+            <div className="mt-3 rounded-lg bg-soft p-3 text-xs text-ink-secondary">
+              Separate illustrative demo estimate: {display.illustrativeHours !== null ? `${display.illustrativeHours.toFixed(1)} h` : "Unavailable"}. Not ML.
+            </div>
           </div>
         </section>
 
-        <section className={`${CARD} flex flex-col justify-between gap-6`} aria-label="Sleep shortfall">
+        <section className={`${CARD} flex flex-col justify-between gap-6`} aria-label="Predicted sleep duration shortfall">
           <span className="flex size-11 items-center justify-center rounded-full bg-soft text-brand">
             <Icon name="clock" size={20} />
           </span>
           <div>
-            <p className="text-xs font-medium text-ink-muted">Sleep shortfall</p>
+            <p className="text-xs font-medium text-ink-muted">Predicted duration shortfall</p>
             <p className="mt-1 flex items-baseline gap-1">
-              <span className={`text-[44px] font-extrabold leading-none tracking-[-1.32px] ${shortfall >= 1 ? "text-hold" : shortfall > 0 ? "text-caution" : "text-go"}`}>
-                {shortfall.toFixed(1)}
+              <span className={`${shortfall === null ? "text-2xl text-ink-muted" : shortfall >= 1 ? "text-[44px] text-hold" : shortfall > 0 ? "text-[44px] text-caution" : "text-[44px] text-go"} font-extrabold leading-none tracking-[-1.32px]`}>
+                {shortfall !== null ? shortfall.toFixed(1) : "Unavailable"}
               </span>
-              <span className="text-sm font-medium text-ink-muted">h</span>
+              {shortfall !== null && <span className="text-sm font-medium text-ink-muted">h</span>}
             </p>
-            <p className="mt-1 text-xs font-medium text-ink-muted">{sleepIsMl ? "Model 2" : "Estimate"} vs {target} h demo target</p>
+            <p className="mt-1 text-xs font-medium text-ink-muted">Next main sleep after the historical cutoff, vs {targetLabel} demo duration target. Not physiological debt.</p>
+            <div className="mt-3 rounded-lg bg-soft p-3 text-xs text-ink-secondary">
+              Separate demo-estimate gap: {display.illustrativeShortfallHours !== null ? `${display.illustrativeShortfallHours.toFixed(1)} h` : "Unavailable"} vs the same {targetLabel} target for tonight&apos;s demo plan.
+            </div>
           </div>
         </section>
       </div>
@@ -239,11 +244,11 @@ export default function SleepSchedulePage() {
       <section className={CARD} aria-labelledby="windows-heading">
         <div className="flex flex-wrap items-center gap-4">
           <h2 id="windows-heading" className="text-base font-semibold leading-[1.3] tracking-[-0.08px] text-ink">
-            Sleep windows, last 7 days
+            Synthetic mission sleep windows, last 7 days
           </h2>
           <span className="flex-1" />
-          <Legend swatch="h-3 w-5 rounded-full border border-dashed border-ink-muted bg-white" label="Planned" />
-          <Legend swatch="h-3 w-5 rounded-full bg-brand" label="Actual" />
+          <Legend swatch="h-3 w-5 rounded-full border border-dashed border-ink-muted bg-white" label="Demo plan" />
+          <Legend swatch="h-3 w-5 rounded-full bg-brand" label="Synthetic record" />
           {tonight && <Legend swatch="h-3 w-5 rounded-full border-2 border-dashed border-brand bg-soft" label="Tonight, illustrative planned window" />}
         </div>
 
@@ -271,7 +276,7 @@ export default function SleepSchedulePage() {
               const planned = span(d.planned_bed, d.planned_wake);
               const actual = span(d.actual_bed, d.actual_wake);
               const plannedHours = ((((toMin(d.planned_wake) - toMin(d.planned_bed)) + 1440) % 1440) / 60);
-              const low = d.hours < target - 1.2;
+              const low = display.targetHours !== null && d.hours < display.targetHours - 1.2;
               const isTonight = !!d.forecast;
               return (
                 <li key={`${d.day}-${d.label}`} className="grid grid-cols-[84px_1fr_64px] items-center gap-4 text-xs">
@@ -337,7 +342,7 @@ export default function SleepSchedulePage() {
           )}
           <p className="flex items-center gap-2 text-xs font-medium leading-[1.4] text-ink-muted">
             <Icon name="info-circle" />
-            <span>How far bedtime is from the planned schedule. Not a biological circadian measure.</span>
+            <span>Demo deviation from {circ.schedule_reference}. This chart is separate from historical model results and is not a biological circadian measure.</span>
           </p>
         </section>
 

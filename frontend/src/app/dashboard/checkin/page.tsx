@@ -8,6 +8,7 @@ import type { IconName } from "@/components/Icon";
 import ReactionTest, { type ReactionResult } from "@/components/ReactionTest";
 import { api, ApiError } from "@/lib/api";
 import { useDashboard } from "@/lib/dashboard-context";
+import { matchesOverviewContext } from "@/lib/prediction-display";
 import type {
   CheckInResult,
   Drink,
@@ -35,6 +36,11 @@ const MOODS: { value: 1 | 2 | 3 | 4 | 5; label: string; emoji: string }[] = [
 ];
 
 export default function DailyCheckInPage() {
+  const { user, scenario, day } = useDashboard();
+  return <CheckInContext key={`${user.id}:${scenario}:${day}`} />;
+}
+
+function CheckInContext() {
   const router = useRouter();
   const { user, scenario, day } = useDashboard();
 
@@ -230,6 +236,12 @@ export default function DailyCheckInPage() {
   const arcLength = Math.PI * arcRadius;
   const arcDashOffset = arcLength - (scorePct / 100) * arcLength;
 
+  if (!matchesOverviewContext(overview, scenario, day, user.id)) {
+    return error
+      ? <p role="alert" className="rounded-2xl bg-hold-bg p-4 text-sm text-hold">{error}</p>
+      : <p className="text-sm text-ink-secondary">Loading the selected check-in context...</p>;
+  }
+
   return (
     <div className="space-y-5">
       {/* Header */}
@@ -324,9 +336,9 @@ export default function DailyCheckInPage() {
                     <Icon name="info-circle" />
                   </span>
                   <div>
-                    <h2 className="text-sm font-bold text-ink">From your wearable</h2>
+                    <h2 className="text-sm font-bold text-ink">Synthetic demo wearable record</h2>
                     <p className="text-xs text-ink-muted">
-                      Synced at 07:05 · Reaction mean {reaction?.meanMs ?? 286} ms{" "}
+                      Demo timestamp 07:05 · Reaction mean {reaction?.meanMs ?? 286} ms{" "}
                       <button
                         type="button"
                         onClick={() => setStep(1)}
@@ -505,7 +517,7 @@ export default function DailyCheckInPage() {
                 <h3 className="text-sm font-bold">Why we ask</h3>
               </div>
               <p className="mt-3 text-xs leading-relaxed">
-                Your answers adjust today&apos;s demo readiness score using simple rules. They do not change the next-day fatigue model.
+                Your answers adjust only today&apos;s demo readiness policy. Frozen research results use their separately approved historical cutoff and do not change from these answers.
               </p>
               <p className="mt-2 text-xs leading-relaxed">
                 Coffee, exercise and sleep medication are handled by illustrative rules, not clinical guarantees.
