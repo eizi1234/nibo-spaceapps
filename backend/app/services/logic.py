@@ -9,6 +9,8 @@ from app.schemas import (
 )
 from app.services import model_bridge, rules, simulator, store
 from app.services.ml_service import ml_service
+from app.services.demo_reference import last_night_shortfall
+from app.services.output_contract import demo_only_tasks, public_tasks
 
 NOW_BLOCK = 1          
 BLOCKS = 12            
@@ -72,18 +74,22 @@ def features_for(user_id: str, scenario: str, day: int, plan: Optional[Tuple[int
     return apply_plan(f, earlier, recovery) if (earlier or recovery) else f
 
 
-def predict(user_id: str, f: WearableFeatures, scenario: str) -> PredictionResponse:
+def predict(user_id: str, f: WearableFeatures, scenario: str, day: int, *,
+            include_models: bool = True, demo_input_source: str = "synthetic_demo") -> PredictionResponse:
     stress = ml_service.predict_cognitive_risk(f)
     circ = ml_service.predict_circadian(f)
-    fatigue = model_bridge.fatigue_prediction(f)
-    sleep = model_bridge.sleep_prediction(f)
-    # Model 1 hanya menggantikan skor kesiapan kalau benar-benar jalan (status ok).
-    # Selain itu skor tetap dari aturan demo, dan status model dikirim apa adanya ke frontend.
-    if fatigue.status == "ok" and fatigue.fatigue_risk_score is not None:
-        stress.readiness_score = round(clamp((1.0 - fatigue.fatigue_risk_score) * 100, 0, 100), 1)
+    stress.input_source = demo_input_source
+    circ.input_source = demo_input_source
+    if include_models:
+        native = model_bridge.predict_models(model_bridge.PredictionContext(user_id, scenario, day))
+        fatigue, sleep = public_tasks(native)
+    else:
+        fatigue, sleep = demo_only_tasks()
+    # Frozen research results do not alter this independent demo policy.
     return PredictionResponse(
-        astronaut_id=user_id, scenario=scenario, is_simulated=True,
+        astronaut_id=user_id, mission_day=day, scenario=scenario, is_simulated=True,
         cognitive_stress=stress, circadian=circ,
+        demo_sleep_shortfall=last_night_shortfall(f, demo_input_source),
         readiness_gate=rules.readiness_gate(stress.readiness_score),
         recommended_actions=rules.recommend(f, stress, circ),
         fatigue=fatigue, sleep=sleep,
@@ -114,26 +120,27 @@ def apply_checkin(pred: PredictionResponse, checkin: Optional[dict]) -> Tuple[fl
         adj.append(Adjustment(
             source="caffeine", 
             points=-2.0,
-            note="Resting heart rate elevated by caffeine (demo policy adjustment)"
+            note="Coffee reported: -2 demo policy points; no biomarker correction is inferred."
         ))
 
     if checkin["took_sleep_medication"]:
         unreliable.append("sleep_hours")
         adj.append(Adjustment(source="sleep_medication", points=0.0,
-                              note="Sleep may be lighter than the wearable shows"))
+                              note="Sleep medication reported; this demo policy flags the input for review."))
     score = round(clamp(base + sum(a.points for a in adj), 0, 100), 1)
     return score, adj, unreliable
 
 
 def evaluate(user_id: str, scenario: str, day: int, f: Optional[WearableFeatures] = None,
-             plan: Optional[Tuple[int, int]] = None) -> dict:
+             plan: Optional[Tuple[int, int]] = None, *, include_models: bool = False) -> dict:
     earlier, recovery = plan if plan is not None else plan_for(user_id, day)
     raw = simulator.generate_for_user(user_id, scenario, day)
     f = f or (apply_plan(raw, earlier, recovery) if (earlier or recovery) else raw)
-    pred = predict(user_id, f, scenario)
+    pred = predict(user_id, f, scenario, day, include_models=include_models)
     circ = ml_service.predict_circadian(f.model_copy(update={"sleep_debt_hours": raw.sleep_debt_hours}))
-    pred.circadian = circ.model_copy(
-        update={"predicted_sleep_hours": round(min(9.0, circ.predicted_sleep_hours + recovery / 60), 1)})
+    illustrative = round(min(9.0, circ.illustrative_sleep_hours + recovery / 60), 1)
+    pred.circadian = circ.model_copy(update={"illustrative_sleep_hours": illustrative,
+                                           "predicted_sleep_hours": illustrative})
     checkin = store.STATE["checkins"].get((user_id, day))
     score, adj, unreliable = apply_checkin(pred, checkin)
     return dict(f=f, pred=pred, checkin=checkin, score=score, gate=rules.readiness_gate(score),
@@ -243,12 +250,13 @@ def rest_suggestion(requester_id: str, task: Optional[dict], scenario: str, day:
     enough = predicted >= needs
     h, m = divmod(minutes, 60)
     dur = f"{h} h" + (f" {m} min" if m else "") if h else f"{m} min"
-    note = (f"After {dur} of rest you are predicted to reach {predicted:.0f}"
-            + (f", enough for {task['name']}." if enough and task else
-               f", still below the {needs} needed. Consider a replacement." if task else "."))
+    note = (f"Illustrative demo scenario: a {dur} planned rest window gives a rule-based score of {predicted:.0f}"
+            + (f", above the demo task threshold for {task['name']}." if enough and task else
+               f", below the demo threshold of {needs}. Consider reviewing task allocation." if task else ".")
+            + " This does not predict recovery or performance.")
     cands = replacement_candidates(task, requester_id, scenario, day) if (task and viewer["role"] == "commander") else []
     return RestSuggestion(minutes=minutes, predicted_score=predicted, predicted_gate=rules.readiness_gate(predicted),
-                          confidence=0.6, enough_for_task=enough, note=note, candidates=cands)
+                          confidence=None, enough_for_task=enough, note=note, candidates=cands)
 
 
 def rest_view(req: dict, viewer: dict, scenario: str, day: int) -> RestRequest:
@@ -269,14 +277,7 @@ def rest_view(req: dict, viewer: dict, scenario: str, day: int) -> RestRequest:
 
 
 def what_helps(f: WearableFeatures, score: float) -> List[str]:
-    tips = []
-    if score < THRESHOLDS["go"]:
-        tips.append("Take a 30-60 minute nap before 13:00 and get bright light from 10:00 to 12:00.")
-    if f.sleep_debt_hours > 2:
-        tips.append("Plan recovery sleep tonight: go to bed 60-90 minutes earlier.")
-    if abs(f.schedule_shift_minutes) >= 60:
-        tips.append("Skip caffeine after 14:00 so you can sleep at 22:30 tonight.")
-    return tips or ["You are on track. Keep your usual routine."]
+    return rules.recommend(f, ml_service.predict_cognitive_risk(f), ml_service.predict_circadian(f))
 
 
 def checkin_result(user: dict, scenario: str, day: int) -> Optional[CheckInResult]:
@@ -292,13 +293,13 @@ def checkin_result(user: dict, scenario: str, day: int) -> Optional[CheckInResul
 
 
 def build_overview(user: dict, scenario: str, day: int) -> OverviewResponse:
-    ev = evaluate(user["id"], scenario, day)
+    ev = evaluate(user["id"], scenario, day, include_models=True)
     tasks = task_views(user["id"], scenario, day)
     upcoming = [t for t in tasks if block_index(t.day_offset, t.hour) >= NOW_BLOCK]
     nxt = next((t for t in upcoming if t.needs_score >= 50), upcoming[0] if upcoming else None)
     return OverviewResponse(
         user=public_user(user), day=day, scenario=scenario, checkin_done=ev["checkin"] is not None,
-        readiness_score=ev["score"], readiness_gate=ev["gate"], thresholds=THRESHOLDS, prediction=ev["pred"], sleep_debt_hours=ev["f"].sleep_debt_hours,
+        readiness_score=ev["score"], readiness_gate=ev["gate"], thresholds=THRESHOLDS, prediction=ev["pred"], sleep_debt_hours=None,
         adjustments=ev["adjustments"], tasks=tasks, next_critical_task=nxt,
         sleep_7d=[SleepDay(**r) for r in simulator.sleep_history(user["id"], scenario, day)],
         baseline=Baseline(**store.BASELINE), recommended_actions=ev["pred"].recommended_actions)
@@ -326,9 +327,12 @@ def crew_members(viewer: dict, scenario: str, day: int) -> List[CrewMember]:
 
 def _outcome(ev: dict) -> PlanOutcome:
     f = ev["f"]
-    return PlanOutcome(score=ev["score"], gate=ev["gate"], body_clock_hours=round(f.schedule_shift_minutes / 60, 1),
-                       predicted_sleep_hours=ev["pred"].circadian.predicted_sleep_hours,
-                       schedule_shift_minutes=f.schedule_shift_minutes, sleep_debt_hours=f.sleep_debt_hours)
+    shift = round(f.schedule_shift_minutes / 60, 1)
+    illustrative = ev["pred"].circadian.illustrative_sleep_hours
+    return PlanOutcome(score=ev["score"], gate=ev["gate"], body_clock_hours=shift,
+                       schedule_deviation_hours=shift, illustrative_sleep_hours=illustrative,
+                       predicted_sleep_hours=illustrative,
+                       schedule_shift_minutes=f.schedule_shift_minutes, sleep_debt_hours=None)
 
 
 def simulate_plan(target_id: str, earlier: int, recovery: int, scenario: str, day: int) -> SleepPlanResult:
@@ -420,11 +424,3 @@ def body_clock_series(user_id: str, scenario: str, day: int, days: int = 14, ahe
     proj = [BodyClockPoint(day=day + k, shift_hours=round(s0 + (s1 - s0) * k / ahead, 1), projected=True)
             for k in range(1, ahead + 1)]
     return hist + proj
-
-
-def evaluate_cognitive_fatigue(user_id: str, scenario: str, day: int, engineered_features: dict):
-    risk_score = predict_fatigue(engineered_features)
-    return {
-        "fatigue_risk_score": float(risk_score),
-        "confidence": None  
-    }
