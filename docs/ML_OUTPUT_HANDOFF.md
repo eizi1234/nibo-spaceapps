@@ -86,6 +86,39 @@ schedule reference, and suggest reviewing plans without promising recovery,
 treatment effect or guaranteed score improvement. Rest/sleep-plan mechanics
 were not repaired by this change.
 
+## Frontend consumers
+
+The TypeScript task contracts mirror the public fields and nullability. Shared
+display helpers keep an unavailable model result separate from an illustrative
+demo estimate and retain valid zero scores, false classifications and zero
+shortfalls. Sleep minutes are divided by 60 once for presentation; the native
+API value is not mutated. Both shortfall labels use the supplied demo target,
+with historical next-main-sleep and last-night/demo-plan periods kept explicit.
+
+Overview and Sleep show the task's input source, version, native historical
+cutoff and horizon. Horizon wording is relative to the displayed historical
+cutoff, not a current astronaut forecast. Controlled approved input is labelled
+as terrestrial research, separate from the synthetic mission indicators.
+Synthetic test input is labelled as such. Fatigue shows the native score,
+classification and threshold without inventing probability or confidence.
+Sleep presents predicted TST only; no bedtime, wake time, midpoint or individual
+uncertainty is inferred. Planned windows and rule-derived durations have their
+own explicitly illustrative labels.
+
+Overview, Sleep and Check-in require the response's user, scenario and mission
+day, including the nested prediction context, to match the current selection
+before displaying it. Check-in remounts when that selection changes, keeping
+prior reaction/check-in state out of the newly selected context. Late
+responses are ignored by the existing effect cleanup. Current check-in
+answers affect only demo policy, never the frozen historical features/result.
+
+`frontend/tests/prediction-display.test.mjs` contains synthetic software contract
+tests for source/status labels, zero/null handling, historical cutoffs/horizons,
+duration conversion/target consistency, and selected-context guards. They do not
+load models, access research inputs or prove browser behavior. The final
+frontend lint, TypeScript and default production-build results are recorded in
+Agent B's sanitized verification report outside the application checkout.
+
 ## Verification boundary
 
 Focused tests in `backend/tests/test_public_prediction_contract.py` use synthetic

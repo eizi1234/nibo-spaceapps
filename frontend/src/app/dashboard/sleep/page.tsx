@@ -213,8 +213,7 @@ export default function SleepSchedulePage() {
             </p>
             <p className="mt-1 text-xs font-medium text-ink-muted">{taskStatusLabel(mlSleep)}</p>
             <PredictionMetadata task={mlSleep} />
-            <p className="mt-2 text-[11px] text-ink-muted">Total sleep time only; midpoint and individual uncertainty unavailable.</p>
-            <p className="mt-2 text-[11px] text-ink-muted">TST only; bedtime, wake time, midpoint and individual uncertainty are unavailable.</p>
+            <p className="mt-2 text-[11px] text-ink-muted">Total sleep time only; bedtime, wake time, midpoint and individual uncertainty are unavailable.</p>
             <div className="mt-3 rounded-lg bg-soft p-3 text-xs text-ink-secondary">
               Separate illustrative demo estimate: {display.illustrativeHours !== null ? `${display.illustrativeHours.toFixed(1)} h` : "Unavailable"}. Not ML.
             </div>

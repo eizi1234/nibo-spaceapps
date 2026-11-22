@@ -149,7 +149,7 @@ function CheckInContext() {
       const affected = result?.tasks.find((t) => t.status !== "GO") ?? result?.tasks[0];
       const finalReason =
         restReason.trim() ||
-        `My reaction test averaged ${result?.reaction_ms ?? reaction?.meanMs ?? 285} ms and readiness is ${result?.readiness_gate}. Requesting recovery window.`;
+        `My reaction test averaged ${result?.reaction_ms ?? reaction?.meanMs ?? 285} ms and demo readiness is ${result?.readiness_gate}. Requesting a planned rest window.`;
 
       const payload: RestRequestCreate = {
         kind: restKind,
@@ -658,7 +658,7 @@ function CheckInContext() {
               <p className="text-xs text-ink-muted">
                 {isCommander
                   ? "You are the commander, so a rest request goes to Mission Control."
-                  : "Need recovery time? Send a rest request to your Commander."}
+                  : "Need a planned rest window? Send a request to your Commander."}
               </p>
               <div className="flex items-center gap-2.5">
                 {result.readiness_gate !== "GO" && (

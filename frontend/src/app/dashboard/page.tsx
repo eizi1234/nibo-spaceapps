@@ -361,9 +361,6 @@ export default function OverviewPage() {
                 </p>
               )}
               {fatigueOk && <p className="text-[11px] text-ink-muted">Native threshold: {fatigue!.decision_threshold ?? "Unavailable"}</p>}
-              {fatigueOk && fatigue!.decision_threshold != null && (
-                <p className="text-[11px] text-ink-muted">Native threshold {String(fatigue!.decision_threshold)}</p>
-              )}
             </div>
             </div>
             {fatigue && <PredictionMetadata task={fatigue} />}

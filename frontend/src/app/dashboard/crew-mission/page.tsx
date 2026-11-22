@@ -493,7 +493,7 @@ export default function CrewMissionPage() {
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-base font-semibold text-ink">Crew rest requests</h2>
-                  <p className="text-xs text-ink-muted">Recovery &amp; schedule change submissions</p>
+                  <p className="text-xs text-ink-muted">Planned rest &amp; schedule change submissions</p>
                 </div>
                 <span className="rounded-full bg-soft px-3 py-1 text-xs font-bold text-brand">
                   {requests.length}
