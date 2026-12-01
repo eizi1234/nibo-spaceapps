@@ -190,7 +190,7 @@ export default function SleepManagementPage() {
             Choose a crew member
           </h2>
           <span className="flex-1" />
-          <span className="text-xs font-medium leading-[1.4] text-ink-muted">Last night, from wearables</span>
+          <span className="text-xs font-medium leading-[1.4] text-ink-muted">Synthetic last-night wearable records</span>
         </div>
         <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
           {members.map((m) => {
@@ -260,7 +260,7 @@ export default function SleepManagementPage() {
               <SliderRow
                 id="recovery"
                 icon="moon"
-                label="Recovery sleep tonight"
+                label="Additional planned time in bed"
                 chip={formatRecovery(recovery)}
                 value={recovery}
                 onChange={(v) => {
@@ -386,7 +386,7 @@ export default function SleepManagementPage() {
             </div>
 
             <div className="flex items-center gap-2 rounded-2xl bg-soft px-4 py-3">
-              <span className="text-[13px] leading-[1.5] text-ink">Demo readiness tomorrow</span>
+              <span className="text-[13px] leading-[1.5] text-ink">Illustrative demo policy score</span>
               <span className="flex-1" />
               <GateBadge gate={result.current.gate} />
               <span className="text-[13px] font-semibold text-ink">{Math.round(result.current.score)}</span>
@@ -407,7 +407,7 @@ export default function SleepManagementPage() {
             </div>
 
             <p className="rounded-2xl bg-[#f9fcd1] px-4 py-3 text-xs font-medium leading-[1.4] text-on-accent">
-              {who} gets the new schedule on their device. Mission Control is notified.
+              The demo schedule is saved and a simulated Mission Control event is recorded.
             </p>
 
             <div className="flex justify-end gap-2.5">
@@ -521,17 +521,18 @@ function OutcomeCard({ label, outcome, accent = false }: { label: string; outcom
           <Icon name="sun" className={accent ? "text-on-accent" : "text-brand"} />
           <dt className={`text-[13px] leading-[1.5] ${text}`}>Sleep timing</dt>
           <span className="flex-1" />
-          <dd className={`text-[13px] font-semibold leading-[1.3] ${value}`}>{formatShift(outcome.body_clock_hours)}</dd>
+          <dd className={`text-[13px] font-semibold leading-[1.3] ${value}`}>{formatShift(outcome.schedule_deviation_hours)}</dd>
         </div>
         <div className="flex items-center gap-2">
           <Icon name="moon-sm" className={accent ? "text-on-accent" : "text-brand"} />
           <dt className={`text-[13px] leading-[1.5] ${text}`}>Est. sleep (not ML)</dt>
           <span className="flex-1" />
           <dd className={`text-[13px] font-semibold leading-[1.3] ${value}`}>
-            {outcome.predicted_sleep_hours.toFixed(1)} h
+            {outcome.illustrative_sleep_hours.toFixed(1)} h
           </dd>
         </div>
       </dl>
+      <p className={`relative text-[10px] leading-relaxed ${text}`}>Offset from {outcome.schedule_reference}; no biological phase measurement.</p>
     </div>
   );
 }

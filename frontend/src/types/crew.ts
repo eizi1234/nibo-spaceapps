@@ -31,6 +31,7 @@ export interface OverviewResponse {
   readiness_score: number; readiness_gate: ReadinessGate; thresholds: { go: number; caution: number };
   prediction: PredictionResponse; adjustments: Adjustment[]; tasks: TaskStatus[];
   next_critical_task: TaskStatus | null; sleep_7d: SleepDay[]; baseline: Baseline; recommended_actions: string[];
+  sleep_debt_hours: null;
 }
 
 export interface ForecastBlock { index: number; day_offset: number; hour: number; score: number | null; gate: ReadinessGate }
@@ -53,7 +54,7 @@ export interface Candidate {
   eligible: boolean; ai_pick: boolean; reason: string;
 }
 export interface RestSuggestion {
-  minutes: number; predicted_score: number; predicted_gate: ReadinessGate; confidence: number;
+  minutes: number; predicted_score: number; predicted_gate: ReadinessGate; confidence: null; source: "demo_rule";
   enough_for_task: boolean; note: string; candidates: Candidate[];
 }
 export interface RestRequest {
@@ -69,8 +70,13 @@ export interface Decision { decision: "approve" | "decline"; approved_minutes?: 
 
 export interface SleepPlanInput { user_id: string; bedtime_earlier_minutes: number; recovery_sleep_minutes: number }
 export interface PlanOutcome {
-  score: number; gate: ReadinessGate; body_clock_hours: number; predicted_sleep_hours: number;
-  schedule_shift_minutes: number; sleep_debt_hours: number;
+  score: number; gate: ReadinessGate; source: "demo_rule";
+  schedule_deviation_hours: number; schedule_reference: string; illustrative_sleep_hours: number;
+  /** @deprecated Legacy demo schedule alias, not biological phase. */
+  body_clock_hours: number;
+  /** @deprecated Legacy illustrative duration alias, not model TST. */
+  predicted_sleep_hours: number;
+  schedule_shift_minutes: number; sleep_debt_hours: null;
 }
 export interface SleepPlanResult {
   user_id: string; current: PlanOutcome; with_change: PlanOutcome;

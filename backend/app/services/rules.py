@@ -1,7 +1,8 @@
-"""Aturan sederhana (tanpa ML): readiness gate + rekomendasi tindakan."""
+"""Transparent demo gate and suggestions, independent of frozen predictions."""
 from typing import List
 
 from app.schemas import Circadian, CognitiveStress, ReadinessGate, WearableFeatures
+from .demo_reference import SCHEDULE_REFERENCE, last_night_shortfall
 
 
 def readiness_gate(readiness_score: float) -> ReadinessGate:
@@ -14,13 +15,19 @@ def readiness_gate(readiness_score: float) -> ReadinessGate:
 
 def recommend(f: WearableFeatures, stress: CognitiveStress, circ: Circadian) -> List[str]:
     actions: List[str] = []
-    if f.sleep_debt_hours > 2:
-        actions.append(f"Sleep debt is {f.sleep_debt_hours:.1f} h: go to bed 60-90 minutes earlier tonight to recover.")
-    if abs(circ.phase_shift_hours) >= 1:
-        side = "late" if circ.phase_shift_hours > 0 else "early"
-        actions.append(f"Your body clock is {abs(circ.phase_shift_hours):.1f} h {side}: move bedtime 30 minutes a day and adjust your lighting.")
+    gap = last_night_shortfall(f)
+    if gap.shortfall_minutes > 0:
+        actions.append(
+            f"Last-night demo sleep gap: {gap.shortfall_minutes / 60:.1f} h below the "
+            f"{gap.target_minutes / 60:g} h demo target for that sleep period. "
+            "Consider reviewing tonight's planned time in bed; effects are not predicted.")
+    if abs(circ.schedule_deviation_hours) >= 1:
+        side = "later" if circ.schedule_deviation_hours > 0 else "earlier"
+        actions.append(
+            f"Demo schedule deviation: bedtime is {abs(circ.schedule_deviation_hours):.1f} h {side} "
+            f"than {SCHEDULE_REFERENCE}. Compare planned schedule options; this is not a biological phase measure.")
     if f.workload_hours > 10:
-        actions.append("Heavy workload: cut EVA preparation by about 20% or share it with a crewmate.")
+        actions.append("Demo workload: review planned task allocation with the commander; no performance improvement is guaranteed.")
     if stress.risk_level.value == "HIGH":
-        actions.append("Postpone critical tasks until your readiness improves and talk to the flight surgeon first.")
-    return actions or ["You are on track. Keep your usual routine."]
+        actions.append("Demo policy flag: review demanding tasks with the commander. This rule-based score is not operational clearance.")
+    return actions or ["Demo routine: no additional rule-based suggestions for this scenario."]

@@ -121,7 +121,7 @@ class OverviewResponse(BaseModel):
     sleep_7d: List[SleepDay]
     baseline: Baseline
     recommended_actions: List[str]
-    sleep_debt_hours: Optional[float] = None
+    sleep_debt_hours: None = Field(None, deprecated=True, description="Physiological sleep debt is unavailable; use prediction.demo_sleep_shortfall for the explicit last-night demo gap")
 
 
 # ---------- crew (commander) ----------
@@ -190,7 +190,8 @@ class RestSuggestion(BaseModel):
     minutes: int
     predicted_score: float
     predicted_gate: ReadinessGate
-    confidence: float
+    source: Literal["demo_rule"] = "demo_rule"
+    confidence: None = None
     enough_for_task: bool
     note: str
     candidates: List[Candidate]
@@ -232,10 +233,14 @@ class SleepPlanInput(BaseModel):
 class PlanOutcome(BaseModel):
     score: float
     gate: ReadinessGate
-    body_clock_hours: float
-    predicted_sleep_hours: float
+    source: Literal["demo_rule"] = "demo_rule"
+    schedule_deviation_hours: float
+    schedule_reference: str = "planned demo bedtime 23:30"
+    illustrative_sleep_hours: float
+    body_clock_hours: float = Field(deprecated=True, description="Legacy demo schedule deviation alias; not biological phase")
+    predicted_sleep_hours: float = Field(deprecated=True, description="Legacy illustrative estimate alias; not model TST")
     schedule_shift_minutes: float
-    sleep_debt_hours: float
+    sleep_debt_hours: None = Field(None, deprecated=True, description="Physiological sleep debt is unavailable")
 
 
 class TaskChange(BaseModel):

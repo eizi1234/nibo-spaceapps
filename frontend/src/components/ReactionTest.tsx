@@ -165,7 +165,7 @@ export default function ReactionTest({
           <span className="font-semibold text-[#0a1b4d]">{last === null ? "-" : `${last} ms`}</span>
         </div>
         <p className="text-xs text-slate-500">
-          This is a vigilance test of the kind used on the ISS. Your average is scored after the test ends.
+          This unvalidated browser demo supplies an input to readiness rules. It does not measure frozen-model fatigue or cognitive performance.
         </p>
         {running && (
           <button

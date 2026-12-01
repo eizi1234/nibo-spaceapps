@@ -8,6 +8,7 @@ import type { IconName } from "@/components/Icon";
 import ReactionTest, { type ReactionResult } from "@/components/ReactionTest";
 import { api, ApiError } from "@/lib/api";
 import { useDashboard } from "@/lib/dashboard-context";
+import { matchesOverviewContext } from "@/lib/prediction-display";
 import type {
   CheckInResult,
   Drink,
@@ -35,6 +36,11 @@ const MOODS: { value: 1 | 2 | 3 | 4 | 5; label: string; emoji: string }[] = [
 ];
 
 export default function DailyCheckInPage() {
+  const { user, scenario, day } = useDashboard();
+  return <CheckInContext key={`${user.id}:${scenario}:${day}`} />;
+}
+
+function CheckInContext() {
   const router = useRouter();
   const { user, scenario, day } = useDashboard();
 
@@ -143,7 +149,7 @@ export default function DailyCheckInPage() {
       const affected = result?.tasks.find((t) => t.status !== "GO") ?? result?.tasks[0];
       const finalReason =
         restReason.trim() ||
-        `My reaction test averaged ${result?.reaction_ms ?? reaction?.meanMs ?? 285} ms and readiness is ${result?.readiness_gate}. Requesting recovery window.`;
+        `My reaction test averaged ${result?.reaction_ms ?? reaction?.meanMs ?? 285} ms and demo readiness is ${result?.readiness_gate}. Requesting a planned rest window.`;
 
       const payload: RestRequestCreate = {
         kind: restKind,
@@ -229,6 +235,12 @@ export default function DailyCheckInPage() {
   const arcRadius = 56;
   const arcLength = Math.PI * arcRadius;
   const arcDashOffset = arcLength - (scorePct / 100) * arcLength;
+
+  if (!matchesOverviewContext(overview, scenario, day, user.id)) {
+    return error
+      ? <p role="alert" className="rounded-2xl bg-hold-bg p-4 text-sm text-hold">{error}</p>
+      : <p className="text-sm text-ink-secondary">Loading the selected check-in context...</p>;
+  }
 
   return (
     <div className="space-y-5">
@@ -324,9 +336,9 @@ export default function DailyCheckInPage() {
                     <Icon name="info-circle" />
                   </span>
                   <div>
-                    <h2 className="text-sm font-bold text-ink">From your wearable</h2>
+                    <h2 className="text-sm font-bold text-ink">Synthetic demo wearable record</h2>
                     <p className="text-xs text-ink-muted">
-                      Synced at 07:05 · Reaction mean {reaction?.meanMs ?? 286} ms{" "}
+                      Demo timestamp 07:05 · Reaction mean {reaction?.meanMs ?? 286} ms{" "}
                       <button
                         type="button"
                         onClick={() => setStep(1)}
@@ -505,7 +517,7 @@ export default function DailyCheckInPage() {
                 <h3 className="text-sm font-bold">Why we ask</h3>
               </div>
               <p className="mt-3 text-xs leading-relaxed">
-                Your answers adjust today&apos;s demo readiness score using simple rules. They do not change the next-day fatigue model.
+                Your answers adjust only today&apos;s demo readiness policy. Frozen research results use their separately approved historical cutoff and do not change from these answers.
               </p>
               <p className="mt-2 text-xs leading-relaxed">
                 Coffee, exercise and sleep medication are handled by illustrative rules, not clinical guarantees.
@@ -646,7 +658,7 @@ export default function DailyCheckInPage() {
               <p className="text-xs text-ink-muted">
                 {isCommander
                   ? "You are the commander, so a rest request goes to Mission Control."
-                  : "Need recovery time? Send a rest request to your Commander."}
+                  : "Need a planned rest window? Send a request to your Commander."}
               </p>
               <div className="flex items-center gap-2.5">
                 {result.readiness_gate !== "GO" && (
