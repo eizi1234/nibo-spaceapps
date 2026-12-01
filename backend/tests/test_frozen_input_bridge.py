@@ -3,6 +3,7 @@ import copy
 import json
 import math
 import sys
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT))
 from app.services import frozen_models as frozen, historical_provider as history, model_bridge as bridge
+from tools import export_historical_context as exporter
 
 SCHEMA = json.loads((ROOT / "ml/cognitive/artifacts/feature_schema.json").read_text())
 FINGERPRINTS = {name: "SYNTHETIC-" + name for name in ("preprocessing_fingerprint", "schema_fingerprint", "split_fingerprint")}
@@ -241,3 +243,200 @@ def test_incompatible_library_version_is_rejected_before_loading(monkeypatch):
     monkeypatch.setattr(frozen.importlib.metadata, "version", lambda name: "DIFFERENT-VERSION")
     with pytest.raises(frozen.ArtifactError, match="artifact_environment_incompatible"):
         frozen._check_environment(meta, "fatigue")
+
+
+def source_bytes(root):
+    return {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+@pytest.fixture
+def export_delivery(tmp_path):
+    """A synthetic delivery with real Parquet/CSV files; no targets or models.
+
+    Original preprocessing feature_row.put emits lineage for base features even
+    when unavailable; its separate *_missing assignment emits no mask lineage.
+    """
+    import pandas as pd
+
+    source = tmp_path / "synthetic-preprocessing"
+    processed = source / "data" / "processed"
+    diagnostics = processed / "diagnostics"
+    diagnostics.mkdir(parents=True)
+    (source / "research").mkdir()
+    pd.DataFrame(SCHEMA).to_csv(source / "research" / "feature_schema.csv", index=False)
+    item = row()
+    cutoff = date(2020, 1, 5)
+    shared = item["features"] | {key: value for key, value in item["metadata"].items()
+        if key not in ("partition", "availability_status", "source_available_at")}
+    shared.update(participant_id="synthetic-participant", cutoff_date=cutoff)
+    pd.DataFrame([shared]).to_parquet(processed / "shared_features.parquet", index=False)
+    for task in ("fatigue", "sleep"):
+        # These files are checksummed only. They deliberately contain no outcome.
+        pd.DataFrame([{"synthetic_marker": task}]).to_parquet(processed / f"{task}_dataset.parquet", index=False)
+    split = pd.DataFrame([dict(participant_id="synthetic-participant", cutoff_date=str(cutoff),
+        task=task, scenario="primary", split="validation") for task in ("fatigue", "sleep")])
+    split.to_csv(processed / "split_manifest.csv", index=False)
+    split.to_csv(processed / "grouped_split_manifest.csv", index=False)
+    lineage = pd.DataFrame([dict(participant_id="synthetic-participant", cutoff_date=cutoff,
+        scenario="primary", feature=column["name"], history_end=date(2020, 1, 4),
+        latest_event=None, source_available_at=None, availability_status="unavailable")
+        for column in SCHEMA if not column["name"].endswith("_missing")])
+    lineage_path = diagnostics / "feature_lineage.parquet"
+    lineage.to_parquet(lineage_path, index=False)
+    mandatory = ("core_exact_previous_sleep", "historical_lineage_end", "missing_masks_exact",
+        "known_late_arrival_rejected", "unknown_availability_not_verified",
+        "feature_allowlist_isolation", "deterministic_rebuild_frames_and_parquet_hashes")
+    hashed = ("fatigue_dataset.parquet", "sleep_dataset.parquet", "shared_features.parquet",
+        "split_manifest.csv", "grouped_split_manifest.csv")
+    (processed / "preprocessing_run.json").write_text(json.dumps(dict(
+        version="pmdata-preprocessing-1.0.0", config=dict(scenario="primary", wellness_lag=1),
+        validation=[dict(test=name, passed=True) for name in mandatory],
+        artifacts_sha256={name: frozen.file_sha256(processed / name) for name in hashed})), encoding="utf-8")
+    context_map = tmp_path / "synthetic-context-map.json"
+    context_map.write_text(json.dumps(dict(approved_for_inference=True, contexts=[dict(
+        user_id="synthetic-user", scenario="normal", mission_day=142,
+        **{task: dict(participant_id="synthetic-participant", cutoff_date=str(cutoff))
+           for task in ("fatigue", "sleep")})])), encoding="utf-8")
+    return SimpleNamespace(source=source, context_map=context_map,
+        output=tmp_path / "exports" / "approved", lineage=lineage, lineage_path=lineage_path)
+
+
+def test_exporter_accepts_original_base_lineage_without_mask_rows(export_delivery):
+    delivery = export_delivery
+    before = source_bytes(delivery.source)
+    assert len(delivery.lineage) == 37 < len(SCHEMA)
+    result = exporter.export_contexts(delivery.source, delivery.context_map, delivery.output)
+    manifest = frozen.read_json(delivery.output / "history-manifest.json")
+    assert manifest["approved_for_inference"] is True
+    assert result["task_rows"] == {"fatigue": 1, "sleep": 1}
+    assert source_bytes(delivery.source) == before
+    for descriptor in manifest["tasks"].values():
+        assert frozen.file_sha256(delivery.output / descriptor["file"]) == descriptor["sha256"]
+
+
+@pytest.mark.parametrize("missing_evidence", ["empty", "masks_only", "missing_optional_base",
+    "duplicate_base", "missing_history_end", "wrong_scenario"])
+def test_exporter_rejects_missing_or_ambiguous_required_lineage(export_delivery, missing_evidence):
+    import pyarrow.parquet as pq
+
+    delivery = export_delivery
+    lineage = delivery.lineage.copy()
+    if missing_evidence == "empty":
+        pq.write_table(pq.read_table(delivery.lineage_path).slice(0, 0), delivery.lineage_path)
+    else:
+        if missing_evidence == "masks_only":
+            lineage["feature"] = "sleep_tst_prev_missing"
+        elif missing_evidence == "missing_optional_base":
+            # rhr_prev is legitimately null, but preprocessing still emits its evidence.
+            lineage = lineage[lineage.feature.ne("rhr_prev")]
+        elif missing_evidence == "duplicate_base":
+            import pandas as pd
+            lineage = pd.concat([lineage, lineage.iloc[:1]], ignore_index=True)
+        elif missing_evidence == "missing_history_end":
+            lineage.loc[lineage.feature.eq("rhr_prev"), "history_end"] = None
+        else:
+            lineage["scenario"] = "sensitivity"
+        lineage.to_parquet(delivery.lineage_path, index=False)
+    before = source_bytes(delivery.source)
+    with pytest.raises(ValueError, match="lineage"):
+        exporter.export_contexts(delivery.source, delivery.context_map, delivery.output)
+    assert not delivery.output.exists()
+    assert source_bytes(delivery.source) == before
+
+
+def test_exporter_final_checksum_failure_leaves_no_approved_package(export_delivery, monkeypatch):
+    delivery = export_delivery
+    before = source_bytes(delivery.source)
+    checked = delivery.source / "data" / "processed" / "fatigue_dataset.parquet"
+    calls = 0
+
+    def changed_on_final_check(path):
+        nonlocal calls
+        if path == checked:
+            calls += 1
+            if calls == 2:
+                return "0" * 64
+        return frozen.file_sha256(path)
+
+    monkeypatch.setattr(exporter, "file_sha256", changed_on_final_check)
+    with pytest.raises(ValueError, match="source changed"):
+        exporter.export_contexts(delivery.source, delivery.context_map, delivery.output)
+    assert calls == 2
+    assert not delivery.output.exists()
+    assert list(delivery.output.parent.iterdir()) == []
+    assert source_bytes(delivery.source) == before
+
+
+def test_exporter_checks_sources_before_publishing_manifest(export_delivery, monkeypatch):
+    delivery = export_delivery
+    checked = delivery.source / "data" / "processed" / "fatigue_dataset.parquet"
+    calls = 0
+
+    def observe_publication(path):
+        nonlocal calls
+        if path == checked:
+            calls += 1
+            if calls == 2:
+                assert not delivery.output.exists()
+                assert not list(delivery.output.parent.rglob("history-manifest.json"))
+        return frozen.file_sha256(path)
+
+    monkeypatch.setattr(exporter, "file_sha256", observe_publication)
+    exporter.export_contexts(delivery.source, delivery.context_map, delivery.output)
+    assert calls == 2
+    assert (delivery.output / "history-manifest.json").exists()
+
+
+def test_exporter_write_failure_cleans_staging(export_delivery, monkeypatch):
+    delivery = export_delivery
+    before = source_bytes(delivery.source)
+    write_text = Path.write_text
+
+    def fail_manifest_write(path, *args, **kwargs):
+        if path.name == "history-manifest.json":
+            raise OSError("synthetic manifest write failure")
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_manifest_write)
+    with pytest.raises(OSError, match="synthetic manifest write failure"):
+        exporter.export_contexts(delivery.source, delivery.context_map, delivery.output)
+    assert not delivery.output.exists()
+    assert list(delivery.output.parent.iterdir()) == []
+    assert source_bytes(delivery.source) == before
+
+
+def test_exporter_publish_failure_cleans_staging(export_delivery, monkeypatch):
+    delivery = export_delivery
+    before = source_bytes(delivery.source)
+
+    def fail_publish(package, destination):
+        assert destination == delivery.output
+        assert frozen.read_json(package / "history-manifest.json")["approved_for_inference"] is True
+        raise OSError("synthetic directory publication failure")
+
+    monkeypatch.setattr(Path, "rename", fail_publish)
+    with pytest.raises(OSError, match="synthetic directory publication failure"):
+        exporter.export_contexts(delivery.source, delivery.context_map, delivery.output)
+    assert not delivery.output.exists()
+    assert list(delivery.output.parent.iterdir()) == []
+    assert source_bytes(delivery.source) == before
+
+
+def test_exporter_preserves_existing_destination(export_delivery):
+    delivery = export_delivery
+    delivery.output.mkdir(parents=True)
+    sentinel = delivery.output / "existing.txt"
+    sentinel.write_text("keep this output", encoding="utf-8")
+    before = source_bytes(delivery.source)
+    with pytest.raises(FileExistsError):
+        exporter.export_contexts(delivery.source, delivery.context_map, delivery.output)
+    assert source_bytes(delivery.output) == {"existing.txt": b"keep this output"}
+    assert source_bytes(delivery.source) == before
+
+
+def test_exporter_rejects_output_inside_original_delivery(export_delivery):
+    delivery = export_delivery
+    before = source_bytes(delivery.source)
+    with pytest.raises(ValueError, match="source"):
+        exporter.export_contexts(delivery.source, delivery.context_map, delivery.source / "new-approved")
+    assert source_bytes(delivery.source) == before

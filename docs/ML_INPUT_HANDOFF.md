@@ -133,8 +133,22 @@ python -m pip install pyarrow==23.0.1
 python backend\tools\export_historical_context.py --source-root "<approved preprocessing root>" --context-map "<private selector.json>" --output "<new private handoff directory>"
 ```
 
-The destination must be outside the application checkout and must not already
-exist. The generated checksummed manifest retains original preprocessing,
+The destination must be outside both the application checkout and the original
+source delivery, and must not already exist. Export validates one unique lineage
+row for each selected base predictor, including unavailable optional values.
+The original preprocessing `feature_row.put` emits those rows; its separately
+derived `*_missing` masks do not have lineage rows. For the frozen E5 schema this
+requires 37 base-feature rows, not 68 rows for all predictors. Missing/duplicate
+evidence or missing historical-window end is rejected; legitimate unknown event
+or arrival timestamps remain nullable under the original availability rules.
+
+Task JSON files are prepared in a temporary sibling package. The exporter checks
+all consumed source hashes again before writing an approved manifest, then
+renames the complete package into the destination. Checksum, serialization or
+publication failure removes its own staging package and leaves no new approved
+destination. Existing destinations and original sources are never overwritten.
+
+The generated checksummed manifest retains original preprocessing,
 schema, split and task-dataset fingerprints; JSON row files retain the exact 68
 engineered values and original cutoff/core metadata. They contain no outcomes.
 These files, original source paths and actual predictions must remain private.
@@ -150,7 +164,10 @@ by default and must never be reported as approved-user inference.
 Focused no-fitting tests are in `backend/tests/test_frozen_input_bridge.py`.
 They cover history/missingness/time gates, task independence, exact context
 selection, checksums, cache/restart behavior, calibration/environment mismatch,
-units, native-field preservation and safe legacy abstention.
+units, native-field preservation and safe legacy abstention. Exporter regressions
+call the exporter with synthetic CSV/Parquet deliveries, covering complete base
+lineage without mask rows, missing/ambiguous evidence and fail-closed publication.
+These fixtures contain no task outcomes or fitted models.
 
 Both original frozen artifacts were also run on one exact approved non-test
 historical context in a private harness. Native and bridge fatigue score and
