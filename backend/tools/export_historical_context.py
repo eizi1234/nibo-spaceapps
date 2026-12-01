@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import sys
+import tempfile
 from datetime import date, datetime
 from pathlib import Path
 
@@ -37,6 +38,10 @@ def export_contexts(source_root: Path, context_map: Path, output: Path) -> dict:
     source_root, output = source_root.resolve(), output.resolve()
     if output.is_relative_to(REPO_ROOT):
         raise ValueError("Private inputs must be outside the application checkout")
+    if output.is_relative_to(source_root):
+        raise ValueError("Output must be outside the original source delivery")
+    if output.exists():
+        raise FileExistsError("The output destination must not already exist")
     request = read_json(context_map)
     if request.get("approved_for_inference") is not True:
         raise ValueError("Explicit operator review of the context map is required")
@@ -60,10 +65,19 @@ def export_contexts(source_root: Path, context_map: Path, output: Path) -> dict:
         if hashes[name] != run.get("artifacts_sha256", {}).get(name):
             raise ValueError("Preprocessing artifact checksum mismatch")
     fingerprints = dict(preprocessing_fingerprint=file_sha256(run_path), schema_fingerprint=file_sha256(schema_path))
+    lineage_path = processed / "diagnostics" / "feature_lineage.parquet"
+    source_hashes = {processed / name: digest for name, digest in hashes.items()}
+    source_hashes.update({run_path: fingerprints["preprocessing_fingerprint"],
+                         schema_path: fingerprints["schema_fingerprint"],
+                         lineage_path: file_sha256(lineage_path)})
     split_hashes = {name: hashes[name] for name in ("split_manifest.csv", "grouped_split_manifest.csv")}
     fingerprints["split_fingerprint"] = hashlib.sha256(json.dumps(split_hashes, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
     schema = read_json(REPO_ROOT / "ml" / "cognitive" / "artifacts" / "feature_schema.json")
     names = [c["name"] for c in schema]
+    # Original feature_row.put emits one row for every base feature, including
+    # unavailable values. Derived *_missing masks are assigned separately and
+    # have no lineage rows; calendar-known weekday terms are not historical.
+    lineage_names = {name for name in names if not name.endswith("_missing") and not name.startswith("weekday_")}
     # Only split/provenance metadata is read from the manifest; outcome columns
     # in task datasets are never selected or evaluated.
     splits = pd.read_csv(processed / "split_manifest.csv", usecols=["participant_id", "cutoff_date", "task", "scenario", "split"], dtype=str)
@@ -81,7 +95,7 @@ def export_contexts(source_root: Path, context_map: Path, output: Path) -> dict:
             membership = splits[(splits.participant_id == participant) & (splits.cutoff_date == cutoff_text) & (splits.task == task) & (splits.scenario == "primary")]
             if len(membership) != 1 or membership.iloc[0]["split"] not in ("train", "validation"):
                 raise ValueError("Only exact approved train/validation context keys may be exported")
-            filters = [("participant_id", "=", participant), ("cutoff_date", "=", cutoff)]
+            filters = [("participant_id", "=", participant), ("cutoff_date", "=", cutoff), ("scenario", "=", "primary")]
             frame = pq.read_table(processed / "shared_features.parquet", columns=names + metadata_names, filters=filters).to_pandas()
             if len(frame) != 1:
                 raise ValueError("An exact unique historical feature row is required")
@@ -93,13 +107,18 @@ def export_contexts(source_root: Path, context_map: Path, output: Path) -> dict:
             metadata["source_available_at"] = None
             # Validate selected lineage only. Unknown arrival remains assumed;
             # no timezone is invented to accept known unresolved arrival data.
-            lineage = pq.read_table(processed / "diagnostics" / "feature_lineage.parquet",
+            lineage = pq.read_table(lineage_path,
                 columns=["feature", "history_end", "latest_event", "source_available_at", "availability_status"],
                 filters=filters).to_pandas()
-            for _, item in lineage[lineage.feature.isin(names)].iterrows():
+            lineage = lineage[lineage.feature.isin(lineage_names)]
+            if set(lineage.feature) != lineage_names or lineage.feature.duplicated().any():
+                raise ValueError("Required historical lineage evidence is missing or duplicated")
+            for _, item in lineage.iterrows():
                 end, latest, arrival = (pd.Timestamp(item[key]) for key in ("history_end", "latest_event", "source_available_at"))
-                if pd.notna(end) and end.date() >= cutoff:
-                    raise ValueError("Historical lineage crosses the approved cutoff")
+                if pd.isna(end) or end.tzinfo is not None or end.date() >= cutoff:
+                    raise ValueError("Historical lineage history_end is missing or crosses the approved cutoff")
+                if item.availability_status not in ("assumed", "unavailable", "verified"):
+                    raise ValueError("Historical lineage availability evidence is missing or invalid")
                 if pd.notna(latest) and (latest.tzinfo is not None or latest.date() >= cutoff):
                     raise ValueError("Feature event timing is future or unresolved")
                 if item.availability_status == "verified" and pd.isna(arrival):
@@ -111,21 +130,29 @@ def export_contexts(source_root: Path, context_map: Path, output: Path) -> dict:
             row_files[task].append({"record_id": record_id, "features": features, "metadata": metadata})
             mapped_context[task] = {"record_id": record_id, "cutoff_date": cutoff_text}
         mapped.append(mapped_context)
-    output.mkdir(parents=True, exist_ok=False)
-    descriptors = {}
-    for task, rows in row_files.items():
-        if not rows:
-            continue
-        path = output / f"{task}-inputs.json"
-        path.write_text(json.dumps(rows, indent=2, allow_nan=False), encoding="utf-8")
-        descriptors[task] = dict(file=path.name, sha256=file_sha256(path), dataset_fingerprint=hashes[f"{task}_dataset.parquet"])
-    manifest = dict(version="nibo-approved-history-v1", input_source="approved_history",
-                    approved_for_inference=True, fingerprints=fingerprints, tasks=descriptors, contexts=mapped)
-    manifest_path = output / "history-manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2, allow_nan=False), encoding="utf-8")
-    # Hash original files again without reading/evaluating outcomes.
-    if any(file_sha256(processed / name) != digest for name, digest in hashes.items()):
-        raise ValueError("The original source changed during export")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Stage on the destination filesystem, outside the original delivery. No
+    # approved manifest exists until all final source checks pass. The context
+    # manager cleans only this newly created staging directory on any failure.
+    with tempfile.TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as temporary:
+        package = Path(temporary) / "package"
+        package.mkdir()
+        descriptors = {}
+        for task, rows in row_files.items():
+            if not rows:
+                continue
+            path = package / f"{task}-inputs.json"
+            path.write_text(json.dumps(rows, indent=2, allow_nan=False), encoding="utf-8")
+            descriptors[task] = dict(file=path.name, sha256=file_sha256(path), dataset_fingerprint=hashes[f"{task}_dataset.parquet"])
+        # Hash every consumed source again without reading/evaluating outcomes.
+        if any(file_sha256(path) != digest for path, digest in source_hashes.items()):
+            raise ValueError("The original source changed during export")
+        manifest = dict(version="nibo-approved-history-v1", input_source="approved_history",
+                        approved_for_inference=True, fingerprints=fingerprints, tasks=descriptors, contexts=mapped)
+        (package / "history-manifest.json").write_text(json.dumps(manifest, indent=2, allow_nan=False), encoding="utf-8")
+        if output.exists():
+            raise FileExistsError("The output destination must not already exist")
+        package.rename(output)
     return {"manifest_created": True, "contexts": len(mapped), "task_rows": {task: len(rows) for task, rows in row_files.items()},
             "protected_outcomes_read": False, "raw_reprocessing": False, "original_checksums_unchanged": True}
 
